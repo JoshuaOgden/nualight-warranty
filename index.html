@@ -247,7 +247,7 @@
   </div>
 </footer>
 
-<script src="assets/jsQR.js"></script>
+<script src="assets/zxing.js"></script>
 <script>
 /* ---------------- Configuration ---------------- */
 const CONFIG = {
@@ -485,18 +485,39 @@ async function loadDB() {
 /* ---------------- Camera QR scanner ---------------- */
 let scanStream = null, scanRAF = null, scanOpenedAt = 0, lastScanCandidate = null;
 
-// Only accept scans that look like a real product link or ID — this stops the
-// scanner from acting on garbage that jsQR can occasionally read from camera noise.
+// ZXing decoder set up for Data Matrix AND QR codes (reads either).
+let _zxHints = null;
+function zxHints() {
+  if (!_zxHints) {
+    _zxHints = new Map();
+    _zxHints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.DATA_MATRIX, ZXing.BarcodeFormat.QR_CODE]);
+    _zxHints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  }
+  return _zxHints;
+}
+function decodeCanvas(canvas) {
+  try {
+    const lum = new ZXing.HTMLCanvasElementLuminanceSource(canvas);
+    const bitmap = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(lum));
+    const result = new ZXing.MultiFormatReader().decode(bitmap, zxHints());
+    return result ? result.getText() : null;
+  } catch (e) {
+    return null; // nothing decodable in this frame
+  }
+}
+
+// Light sanity filter. ZXing only returns genuine barcode reads, so accept any
+// printable payload of reasonable length (a Product ID or a link).
 function isAcceptableScan(text) {
   text = (text || '').trim();
-  if (/^https?:\/\//i.test(text)) return true;                       // a link
-  if (/^[A-Za-z0-9][A-Za-z0-9 \-]{6,40}$/.test(text) && /\d{5}/.test(text)) return true; // a bare Product ID
-  return false;
+  if (text.length < 4) return false;
+  if (/^https?:\/\//i.test(text)) return true;
+  return /^[\x20-\x7E]{4,300}$/.test(text);
 }
 
 async function startScanner() {
   const scanner = $('scanner'), status = $('scanStatus');
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof jsQR === 'undefined') {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof ZXing === 'undefined') {
     alert('Camera scanning is not supported by this browser. Please type the Product ID instead.');
     return;
   }
@@ -527,13 +548,12 @@ function scanLoop() {
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(video, 0, 0, w, h);
-  const img = ctx.getImageData(0, 0, w, h);
-  const code = jsQR(img.data, w, h, { inversionAttempts: 'dontInvert' });
-  if (code && code.data && isAcceptableScan(code.data)) {
+  const text = decodeCanvas(canvas);
+  if (text && isAcceptableScan(text)) {
     // Require the same value on two consecutive frames before acting,
     // so a one-off misread can never trigger anything.
-    if (code.data === lastScanCandidate) handleScan(code.data);
-    else lastScanCandidate = code.data;
+    if (text === lastScanCandidate) handleScan(text);
+    else lastScanCandidate = text;
   } else {
     lastScanCandidate = null;
   }
